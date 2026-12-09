@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Installer le capteur de niveau</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 20px; color: #222; background: #f4f6f8; }
+  h1 { font-size: 1.6em; }
+  .card { background: #fff; border-radius: 12px; padding: 24px; box-shadow: 0 1px 4px rgba(0,0,0,.1); }
+  ol li { margin: 10px 0; font-size: 1.1em; }
+  .btn { text-align: center; margin: 28px 0; }
+  esp-web-install-button button[slot="activate"] { font-size: 1.4em; padding: 16px 40px; background: #1565c0; color: #fff; border: 0; border-radius: 10px; cursor: pointer; }
+  .note { color: #555; font-size: .95em; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Installer le capteur de niveau</h1>
+  <ol>
+    <li>Branchez la carte <b>ESP32-C3 Super Mini</b> sur ce PC avec le câble USB.</li>
+    <li>Cliquez sur le gros bouton bleu <b>Installer</b> ci-dessous.</li>
+    <li>Choisissez le port de la carte dans la petite fenêtre, puis <b>Connexion</b>.</li>
+    <li>Cliquez sur <b>Install</b> / <b>Installer</b> et attendez la fin (environ 1 minute).</li>
+    <li>Débranchez puis rebranchez la carte. Le Wi-Fi <b>Niveau-XXXX</b> apparaît sur le téléphone.</li>
+  </ol>
+  <div class="btn">
+    <esp-web-install-button manifest="manifest.json">
+      <button slot="activate">Installer</button>
+      <span slot="unsupported">Ce navigateur ne permet pas l'installation : ouvrez cette page avec <b>Google Chrome</b> ou <b>Microsoft Edge</b> sur un ordinateur.</span>
+      <span slot="not-allowed">Ouvrez cette page en <b>https</b> avec Chrome ou Edge.</span>
+    </esp-web-install-button>
+  </div>
+  <p class="note">Si la carte n'est pas reconnue : débranchez-la, maintenez le bouton <b>BOOT</b>, rebranchez-la, relâchez BOOT, puis recliquez sur Installer.</p>
+  <p class="note">Ensuite, ouvrez l'appli <b>Niveau Contenant</b> sur le téléphone et touchez « + Ajouter un nouveau capteur ».</p>
+</div>
+</body>
+</html>
