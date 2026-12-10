@@ -21,9 +21,7 @@
          GET  /             page web simple
          GET  /api/info     identité et réglages
          GET  /api/level    mesure actuelle + alerte + LED (JSON)
-         POST /api/settings name, empty_cm, full_cm, alert_cm, ntfy_topic, led_invert
-         Le niveau s'exprime en cm : distance capteur -> pellets (0 = plein).
-         Alerte quand la distance atteint ou dépasse alert_cm.
+         POST /api/settings name, empty_cm, full_cm, alert_pct
          POST /api/led      mode = 0 (éteinte) | 1 (allumée) | 2 (auto : allumée en alerte)
          POST /api/reset    efface le Wi-Fi et redémarre en mode configuration
 */
@@ -37,7 +35,7 @@
 #include <WiFiClientSecure.h>
 
 // ----------------------------------------------------------------- Réglages
-#define FW_VERSION      "2.2.0"
+#define FW_VERSION      "2.1.2"
 #define PIN_TRIG        4
 #define PIN_ECHO        5
 #define PIN_LED_EXT     7      // LED externe (active à l'état haut)
@@ -55,8 +53,7 @@ struct Config {
   String name;
   float emptyCm;
   float fullCm;
-  int alertPct;   // ancien seuil en % (conservé pour compatibilité)
-  float alertCm;  // alerte quand la distance capteur -> surface >= alertCm
+  int alertPct;   // seuil d'alerte en %
   String ntfyTopic; // sujet ntfy.sh pour l'alerte à distance ("" = désactivé)
   int ledMode;    // 0 éteinte, 1 allumée, 2 auto (alerte)
   bool ledInvert; // inverse l'allumage (selon la carte / le branchement)
@@ -95,18 +92,16 @@ void loadConfig() {
   cfg.ssid = prefs.getString("ssid", "");
   cfg.pass = prefs.getString("pass", "");
   cfg.name = prefs.getString("name", "Mon contenant");
-  cfg.emptyCm = prefs.getFloat("empty", 50);
-  cfg.fullCm = prefs.getFloat("full", 0);
+  cfg.emptyCm = prefs.getFloat("empty", 100);
+  cfg.fullCm = prefs.getFloat("full", 20);
   cfg.alertPct = prefs.getInt("alert", 20);
-  cfg.alertCm = prefs.getFloat("alertcm", 45);
   cfg.ntfyTopic = prefs.getString("ntfy", "");
   cfg.ledMode = prefs.getInt("led", 2);
-  cfg.ledInvert = prefs.getBool("ledinv", true);  // par défaut : LED intégrée de la Super Mini
+  cfg.ledInvert = prefs.getBool("ledinv", false);
   prefs.end();
-  if (!(cfg.emptyCm > 0) || cfg.emptyCm > 450) cfg.emptyCm = 50;
-  if (!(cfg.fullCm >= 0) || cfg.fullCm >= cfg.emptyCm) cfg.fullCm = 0;
+  if (!(cfg.emptyCm > 0) || cfg.emptyCm > 450) cfg.emptyCm = 100;
+  if (!(cfg.fullCm >= 0) || cfg.fullCm >= cfg.emptyCm) cfg.fullCm = 20;
   if (cfg.alertPct < 0 || cfg.alertPct > 100) cfg.alertPct = 20;
-  if (!(cfg.alertCm >= 1) || cfg.alertCm > 450) cfg.alertCm = 45;
   if (cfg.ledMode < 0 || cfg.ledMode > 2) cfg.ledMode = 2;
 }
 
@@ -118,7 +113,6 @@ void saveConfig() {
   prefs.putFloat("empty", cfg.emptyCm);
   prefs.putFloat("full", cfg.fullCm);
   prefs.putInt("alert", cfg.alertPct);
-  prefs.putFloat("alertcm", cfg.alertCm);
   prefs.putString("ntfy", cfg.ntfyTopic);
   prefs.putInt("led", cfg.ledMode);
   prefs.putBool("ledinv", cfg.ledInvert);
@@ -187,7 +181,8 @@ int percentFromDistance(float d) {
 }
 
 bool inAlert() {
-  return lastDistance > 0 && lastDistance >= cfg.alertCm;
+  int p = percentFromDistance(lastDistance);
+  return p >= 0 && p <= cfg.alertPct;
 }
 
 // ----------------------------------------------------------------- Alerte à distance (ntfy.sh)
@@ -230,19 +225,19 @@ bool sendNtfy(const String &title, const String &message, int priority) {
 int percentFromDistance(float d);
 
 void checkRemoteAlert() {
-  float d = lastDistance;
-  if (d <= 0 || cfg.ntfyTopic.length() == 0) return;
-  if (d >= cfg.alertCm && !remoteNotified) {
+  int p = percentFromDistance(lastDistance);
+  if (p < 0 || cfg.ntfyTopic.length() == 0) return;
+  if (p <= cfg.alertPct && !remoteNotified) {
     remoteNotified = true;
     remotePending = true;
-  } else if (d < cfg.alertCm - 3 && remoteNotified) {
+  } else if (p > cfg.alertPct + 3 && remoteNotified) {
     remoteNotified = false;  // niveau remonté : l'alerte est réarmée
     remotePending = false;
   }
   if (remotePending && (lastRemoteTry == 0 || millis() - lastRemoteTry > 60000UL)) {
     lastRemoteTry = millis();
     if (sendNtfy("Niveau bas : " + cfg.name,
-                 "Pellets a " + String(d, 0) + " cm du capteur (alerte a partir de " + String(cfg.alertCm, 0) + " cm)", 5))
+                 "Il reste " + String(p) + " % (seuil d'alerte : " + String(cfg.alertPct) + " %)", 5))
       remotePending = false;
   }
 }
@@ -270,7 +265,6 @@ String infoJson() {
   s += "\"empty_cm\":" + String(cfg.emptyCm, 1) + ",";
   s += "\"full_cm\":" + String(cfg.fullCm, 1) + ",";
   s += "\"alert_pct\":" + String(cfg.alertPct) + ",";
-  s += "\"alert_cm\":" + String(cfg.alertCm, 1) + ",";
   s += "\"ntfy_topic\":\"" + cfg.ntfyTopic + "\",";
   s += "\"ntfy_last\":\"" + jsonEscape(lastNtfyResult) + "\",";
   s += "\"led_mode\":" + String(cfg.ledMode) + ",";
@@ -292,7 +286,6 @@ String levelJson() {
   s += "\"empty_cm\":" + String(cfg.emptyCm, 1) + ",";
   s += "\"full_cm\":" + String(cfg.fullCm, 1) + ",";
   s += "\"alert_pct\":" + String(cfg.alertPct) + ",";
-  s += "\"alert_cm\":" + String(cfg.alertCm, 1) + ",";
   s += "\"alert\":" + String(inAlert() ? "true" : "false") + ",";
   s += "\"led_mode\":" + String(cfg.ledMode) + ",";
   s += "\"led_on\":" + String(ledIsOn() ? "true" : "false") + ",";
@@ -338,8 +331,9 @@ button{margin-top:18px;width:100%;padding:14px;font-size:1.1em;background:#1565c
 <input id="ssid" name="ssid" placeholder="Nom du Wi-Fi (SSID)" required>
 <label>Mot de passe Wi-Fi</label><input name="pass" type="password" placeholder="Mot de passe">
 <label>Nom du contenant</label><input name="name" value="Mon contenant" maxlength="31">
-<label>Profondeur : distance capteur → fond, en cm</label><input name="empty_cm" type="number" step="0.5" value="50">
-<label>Alerte quand la distance dépasse (cm)</label><input name="alert_cm" type="number" step="1" min="1" max="450" value="45">
+<label>Distance capteur → fond (vide), en cm</label><input name="empty_cm" type="number" step="0.5" value="100">
+<label>Distance capteur → surface quand plein, en cm</label><input name="full_cm" type="number" step="0.5" value="20">
+<label>Seuil d'alerte (%)</label><input name="alert_pct" type="number" min="0" max="100" value="20">
 <button type="submit">Enregistrer et connecter</button></form>
 <script>fetch('/api/scan').then(r=>r.json()).then(l=>{var s=document.getElementById('list');s.innerHTML='<option value="">-- choisir --</option>';
 l.forEach(n=>{var o=document.createElement('option');o.value=n.ssid;o.textContent=n.ssid+' ('+n.rssi+' dBm)';s.appendChild(o);});});</script>
@@ -354,8 +348,8 @@ const char PAGE_LEVEL[] = R"HTML(<!DOCTYPE html><html lang="fr"><head><meta char
 <h2 id="n">...</h2><div class="tank"><div class="fill" id="f" style="height:0"></div></div>
 <div class="p" id="p">--</div><div id="d"></div>
 <script>function u(){fetch('/api/level').then(r=>r.json()).then(j=>{document.getElementById('n').textContent=j.name;
-if(j.ok){document.getElementById('p').textContent=Math.round(j.distance_cm)+' cm';var f=document.getElementById('f');f.style.height=j.percent+'%';
-f.style.background=j.alert?'#e53935':'#43a047';document.getElementById('d').textContent='Distance capteur → pellets (0 = plein) · alerte à partir de '+Math.round(j.alert_cm)+' cm';}
+if(j.ok){document.getElementById('p').textContent=j.percent+' %';var f=document.getElementById('f');f.style.height=j.percent+'%';
+f.style.background=j.alert?'#e53935':'#43a047';document.getElementById('d').textContent='Distance : '+j.distance_cm+' cm · alerte sous '+j.alert_pct+' %';}
 else{document.getElementById('p').textContent='?';document.getElementById('d').textContent='Pas d\'écho : vérifiez le capteur';}});}
 u();setInterval(u,5000);</script></body></html>)HTML";
 
@@ -380,13 +374,6 @@ bool readSettingsArgs(String &err) {
   if (server.hasArg("full_cm") && server.arg("full_cm").length() > 0) f = server.arg("full_cm").toFloat();
   if (!(e > 0) || e > 450) { err = "distance vide invalide (1 a 450 cm)"; return false; }
   if (!(f >= 0) || f >= e) { err = "la distance plein doit etre plus petite que la distance vide"; return false; }
-  if (server.hasArg("alert_cm") && server.arg("alert_cm").length() > 0) {
-    float a = server.arg("alert_cm").toFloat();
-    if (!(a >= 1) || a > 450) { err = "seuil d'alerte invalide (1 a 450 cm)"; return false; }
-    cfg.alertCm = a;
-    remoteNotified = false;
-    remotePending = false;
-  }
   if (server.hasArg("alert_pct") && server.arg("alert_pct").length() > 0) {
     int a = server.arg("alert_pct").toInt();
     if (a < 0 || a > 100) { err = "seuil d'alerte invalide (0 a 100)"; return false; }
@@ -416,8 +403,9 @@ void handleSettings() {
 }
 
 void handleNtfyTest() {
+  int p = percentFromDistance(lastDistance);
   bool ok = sendNtfy("Test : " + cfg.name,
-                     "Les alertes fonctionnent. Mesure actuelle : " + (lastDistance > 0 ? String(lastDistance, 0) + " cm" : String("inconnue")), 3);
+                     "Les alertes fonctionnent. Niveau actuel : " + (p >= 0 ? String(p) + " %" : String("inconnu")), 3);
   sendJson(ok ? 200 : 502, "{\"ok\":" + String(ok ? "true" : "false") + ",\"result\":\"" + jsonEscape(lastNtfyResult) + "\"}");
 }
 

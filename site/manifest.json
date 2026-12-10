@@ -1,6 +1,6 @@
 {
   "name": "Capteur de niveau (ESP32-C3 Super Mini)",
-  "version": "2.2.0",
+  "version": "2.1.2",
   "new_install_prompt_erase": false,
   "builds": [
     {
