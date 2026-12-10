@@ -31,6 +31,11 @@ jobs:
           arduino-cli compile --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc \
             --output-dir out firmware/NiveauESP32C3
           cp out/NiveauESP32C3.ino.merged.bin site/firmware.bin
+          # Fichiers séparés : la mise à jour ne touche pas la zone des réglages (Wi-Fi, ntfy)
+          cp out/NiveauESP32C3.ino.bootloader.bin site/bootloader.bin
+          cp out/NiveauESP32C3.ino.partitions.bin site/partitions.bin
+          cp out/NiveauESP32C3.ino.bin site/app.bin
+          cp "$(find ~/.arduino15/packages/esp32/hardware/esp32 -name boot_app0.bin | head -1)" site/boot_app0.bin
           ls -la site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
