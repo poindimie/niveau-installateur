@@ -35,7 +35,7 @@
 #include <WiFiClientSecure.h>
 
 // ----------------------------------------------------------------- Réglages
-#define FW_VERSION      "2.1.2"
+#define FW_VERSION      "2.1.3"
 #define PIN_TRIG        4
 #define PIN_ECHO        5
 #define PIN_LED_EXT     7      // LED externe (active à l'état haut)
@@ -191,6 +191,12 @@ bool inAlert() {
 bool remoteNotified = false;      // alerte déjà envoyée pour cette baisse
 bool remotePending = false;       // envoi à refaire (échec réseau)
 unsigned long lastRemoteTry = 0;
+unsigned long lowSince = 0;       // depuis quand le niveau est sous le seuil (0 = non)
+unsigned long settingsChangedAt = 0;
+// Le niveau doit rester sous le seuil 2 minutes (et 2 minutes après un réglage) avant
+// l'envoi : on n'alerte pas pendant qu'on joue avec le curseur, et l'envoi (lent avec
+// un Wi-Fi faible) ne bloque pas le capteur à chaque essai.
+#define REMOTE_DELAY_MS 120000UL
 String lastNtfyResult = "";
 
 bool validTopic(const String &t) {
@@ -209,7 +215,10 @@ bool sendNtfy(const String &title, const String &message, int priority) {
   }
   WiFiClientSecure client;
   client.setInsecure();  // contenu non sensible (un niveau) ; évite de gérer les certificats
+  client.setHandshakeTimeout(6);
   HTTPClient http;
+  http.setConnectTimeout(4000);
+  http.setTimeout(4000);
   if (!http.begin(client, "https://ntfy.sh/")) { lastNtfyResult = "connexion impossible"; return false; }
   http.addHeader("Content-Type", "application/json");
   String body = "{\"topic\":\"" + cfg.ntfyTopic + "\",\"title\":\"" + jsonEscape(title) +
@@ -227,13 +236,20 @@ int percentFromDistance(float d);
 void checkRemoteAlert() {
   int p = percentFromDistance(lastDistance);
   if (p < 0 || cfg.ntfyTopic.length() == 0) return;
-  if (p <= cfg.alertPct && !remoteNotified) {
+  if (p <= cfg.alertPct) {
+    if (lowSince == 0) lowSince = millis();
+  } else {
+    lowSince = 0;
+  }
+  bool settled = millis() - settingsChangedAt > REMOTE_DELAY_MS;
+  if (lowSince != 0 && millis() - lowSince > REMOTE_DELAY_MS && settled && !remoteNotified) {
     remoteNotified = true;
     remotePending = true;
   } else if (p > cfg.alertPct + 3 && remoteNotified) {
     remoteNotified = false;  // niveau remonté : l'alerte est réarmée
     remotePending = false;
   }
+  if (remotePending && p > cfg.alertPct) remotePending = false;  // plus en alerte : rien à envoyer
   if (remotePending && (lastRemoteTry == 0 || millis() - lastRemoteTry > 60000UL)) {
     lastRemoteTry = millis();
     if (sendNtfy("Niveau bas : " + cfg.name,
@@ -398,6 +414,7 @@ void handleSettings() {
   String err;
   if (!readSettingsArgs(err)) { sendJson(400, "{\"ok\":false,\"error\":\"" + err + "\"}"); return; }
   saveConfig();
+  settingsChangedAt = millis();
   applyLed();
   sendJson(200, "{\"ok\":true}");
 }
