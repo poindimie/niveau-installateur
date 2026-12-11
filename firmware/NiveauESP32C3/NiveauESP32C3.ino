@@ -35,7 +35,7 @@
 #include <WiFiClientSecure.h>
 
 // ----------------------------------------------------------------- Réglages
-#define FW_VERSION      "2.1.2"
+#define FW_VERSION      "2.1.4"
 #define PIN_TRIG        4
 #define PIN_ECHO        5
 #define PIN_LED_EXT     7      // LED externe (active à l'état haut)
@@ -191,6 +191,12 @@ bool inAlert() {
 bool remoteNotified = false;      // alerte déjà envoyée pour cette baisse
 bool remotePending = false;       // envoi à refaire (échec réseau)
 unsigned long lastRemoteTry = 0;
+unsigned long lowSince = 0;       // depuis quand le niveau est sous le seuil (0 = non)
+unsigned long settingsChangedAt = 0;
+// Le niveau doit rester sous le seuil 2 minutes (et 2 minutes après un réglage) avant
+// l'envoi : on n'alerte pas pendant qu'on joue avec le curseur, et l'envoi (lent avec
+// un Wi-Fi faible) ne bloque pas le capteur à chaque essai.
+#define REMOTE_DELAY_MS 120000UL
 String lastNtfyResult = "";
 
 bool validTopic(const String &t) {
@@ -209,7 +215,10 @@ bool sendNtfy(const String &title, const String &message, int priority) {
   }
   WiFiClientSecure client;
   client.setInsecure();  // contenu non sensible (un niveau) ; évite de gérer les certificats
+  client.setHandshakeTimeout(6);
   HTTPClient http;
+  http.setConnectTimeout(4000);
+  http.setTimeout(4000);
   if (!http.begin(client, "https://ntfy.sh/")) { lastNtfyResult = "connexion impossible"; return false; }
   http.addHeader("Content-Type", "application/json");
   String body = "{\"topic\":\"" + cfg.ntfyTopic + "\",\"title\":\"" + jsonEscape(title) +
@@ -227,13 +236,20 @@ int percentFromDistance(float d);
 void checkRemoteAlert() {
   int p = percentFromDistance(lastDistance);
   if (p < 0 || cfg.ntfyTopic.length() == 0) return;
-  if (p <= cfg.alertPct && !remoteNotified) {
+  if (p <= cfg.alertPct) {
+    if (lowSince == 0) lowSince = millis();
+  } else {
+    lowSince = 0;
+  }
+  bool settled = millis() - settingsChangedAt > REMOTE_DELAY_MS;
+  if (lowSince != 0 && millis() - lowSince > REMOTE_DELAY_MS && settled && !remoteNotified) {
     remoteNotified = true;
     remotePending = true;
   } else if (p > cfg.alertPct + 3 && remoteNotified) {
     remoteNotified = false;  // niveau remonté : l'alerte est réarmée
     remotePending = false;
   }
+  if (remotePending && p > cfg.alertPct) remotePending = false;  // plus en alerte : rien à envoyer
   if (remotePending && (lastRemoteTry == 0 || millis() - lastRemoteTry > 60000UL)) {
     lastRemoteTry = millis();
     if (sendNtfy("Niveau bas : " + cfg.name,
@@ -398,6 +414,7 @@ void handleSettings() {
   String err;
   if (!readSettingsArgs(err)) { sendJson(400, "{\"ok\":false,\"error\":\"" + err + "\"}"); return; }
   saveConfig();
+  settingsChangedAt = millis();
   applyLed();
   sendJson(200, "{\"ok\":true}");
 }
@@ -512,6 +529,11 @@ bool connectStation() {
 void startNormalMode() {
   apMode = false;
   WiFi.setAutoReconnect(true);
+  // Pas de mise en veille du Wi-Fi : le capteur répond tout de suite et décroche moins
+  WiFi.setSleep(false);
+  // Connexion faite à puissance réduite (fiable sur ce modèle), puis un peu plus de
+  // puissance pour tenir la liaison quand le signal est faible
+  WiFi.setTxPower(WIFI_POWER_11dBm);
   if (MDNS.begin(deviceId.c_str())) {
     MDNS.addService("niveau", "tcp", 80);
     MDNS.addServiceTxt("niveau", "tcp", "id", deviceId);
@@ -575,8 +597,37 @@ void setup() {
   applyLed();
 }
 
+// Surveille le Wi-Fi : se reconnecte vite après une coupure, redémarre si ça ne revient pas
+void checkWifi() {
+  static unsigned long lostSince = 0, lastTry = 0;
+  if (apMode) return;
+  if (WiFi.status() == WL_CONNECTED) {
+    if (lostSince != 0) {
+      Serial.println("Wi-Fi revenu : " + WiFi.localIP().toString());
+      WiFi.setTxPower(WIFI_POWER_11dBm);
+      MDNS.end();
+      if (MDNS.begin(deviceId.c_str())) {
+        MDNS.addService("niveau", "tcp", 80);
+        MDNS.addServiceTxt("niveau", "tcp", "id", deviceId);
+        MDNS.addServiceTxt("niveau", "tcp", "name", cfg.name);
+      }
+    }
+    lostSince = 0;
+    return;
+  }
+  if (lostSince == 0) { lostSince = millis(); lastTry = millis(); Serial.println("Wi-Fi perdu"); }
+  if (millis() - lastTry > 15000UL) {
+    lastTry = millis();
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+    WiFi.disconnect();
+    WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
+  }
+  if (millis() - lostSince > 120000UL) ESP.restart();
+}
+
 void loop() {
   server.handleClient();
+  checkWifi();
   if (apMode) {
     dns.processNextRequest();
     if (cfg.ssid.length() > 0 && millis() - apStartedAt > AP_RETRY_MS && WiFi.softAPgetStationNum() == 0) {
